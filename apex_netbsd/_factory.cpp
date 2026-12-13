@@ -1,4 +1,7 @@
 #include "framework.h"
+#if defined(__NetBSD__)
+#include "kqueue/file_watcher.h"
+#endif
 #include "apex/platform/launcher.h"
 #include "launcher.h"
 //#include "directory_system.h"
@@ -55,8 +58,10 @@ IMPLEMENT_FACTORY(apex_netbsd)
    //add_factory_item < ::netbsd::buffer, ::graphics::graphics >();
    //add_factory_item < ::netbsd::interaction_impl, ::user::interaction_impl >();
 
-   //pfactory->add_factory_item < ::file::os_watcher, ::file::watcher >();
-   //pfactory->add_factory_item < ::file::os_watch, ::file::watch >();
+#if defined(__NetBSD__)
+   pfactory->add_factory_item < ::apex_netbsd::kqueue_watcher, ::file::watcher >();
+   pfactory->add_factory_item < ::apex_netbsd::kqueue_watch, ::file::watch >();
+#endif
 
    //pfactory->add_factory_item < ::apex_netbsd::file_context, ::file_context >();
    pfactory->add_factory_item < ::apex_netbsd::service_handler, ::service_handler >();

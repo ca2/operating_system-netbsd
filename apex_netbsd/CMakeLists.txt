@@ -25,7 +25,7 @@ list(APPEND library_source
    )
 
 
-if(USE_KQUEUE_FILE_WATCHER_DIRECTLY)
+if(CMAKE_SYSTEM_NAME STREQUAL "NetBSD")
    list(APPEND library_source
    kqueue/file_watcher.cpp
    kqueue/file_watcher.h

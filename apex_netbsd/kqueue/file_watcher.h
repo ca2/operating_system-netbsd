@@ -1,7 +1,3 @@
-//
-// Created by camilo on Dec/11/21 08:05 AM BRT <3ThomasBorregaardSørensen!!
-//
-
 /**
 	Implementation header file for OSX based on KEvent.
 
@@ -30,91 +26,60 @@
 */
 #pragma once
 
+#include "acme/filesystem/watcher/watcher.h"
+#include "acme/filesystem/watcher/watch.h"
 
-namespace kqueue
+#include <chrono>
+#include <filesystem>
+#include <map>
+#include <sys/stat.h>
+#include <utility>
+#include <vector>
+
+namespace apex_netbsd
 {
 
-
-   class file_watch :
-      virtual public ::file::watch
+   class kqueue_watch : virtual public ::file::watch
    {
    public:
 
-
-      string                  m_strDirName;
-      KEvent                  m_keventaChange[MAX_CHANGE_EVENT_SIZE];
-      size_t                  m_iChangeCount;
-
-
-      watch();
-      ~watch() override;
+      ~kqueue_watch() override;
 
       bool open(const ::file::path & pathFolder, bool bRecursive) override;
+      bool file_watch_step() override;
 
-      virtual void handle_action(action * paction);
+   private:
 
+      struct entry
+      {
+         struct stat status{};
+         int descriptor = -1;
+         bool modified = false;
 
-//      static void myCallbackFunction(
-//         ConstFSEventStreamRef streamRef,
-//         void *clientCallBackInfo,
-//         size_t numEvents,
-//         void *eventPaths,
-//         const FSEventStreamEventFlags eventFlags[],
-//         const FSEventStreamEventId eventIds[]);
-      void addAll();
-      void removeAll();
+         entry() = default;
+         entry(const entry &) = delete;
+         entry & operator=(const entry &) = delete;
+         ~entry();
+      };
 
+      using entry_map = std::map<std::filesystem::path, entry>;
+      using changes = std::vector<std::pair<std::filesystem::path, ::file::e_action>>;
 
+      bool refresh(changes * notifications);
+      bool register_entry(entry_map::value_type & item);
+
+      std::filesystem::path m_root;
+      entry_map m_entries;
+      int m_queue = -1;
+      bool m_rescan = false;
+      std::chrono::steady_clock::time_point m_retry = std::chrono::steady_clock::time_point::max();
    };
 
-   /// Implementation for OSX based on kqueue.
-   /// @class os_file_watcher
-   class file_watcher :
-      virtual public file::watcher
+   class kqueue_watcher : virtual public ::file::watcher
    {
    public:
 
-      /// Map of id to watch_struct pointers
-      //watch_map m_watchmap;
-      /// The descriptor for the kqueue
-      int                     m_iDescriptor;
-      /// time out data
-      struct timespec         m_timespecTimeOut;
-      /// id allocator
-      watch_id                m_watchidLast;
-
-
-      file_watcher();
-      ~file_watcher() override;
-
-      /// Add a directory watch
-      /// @exception FileNotFoundException Thrown when the requested directory does not exist
-      //id add_watch(const string & directory, ::file_watcher::listener * watcher, bool bRecursive, bool bOwn) override;
-      virtual watch_id add_watch(const ::file::path & pathFolder, listener * plistener, bool bRecursive);
-
-      /// Remove a directory watch. This is a brute force lazy search O(nlogn).
-      //void remove_watch(const string & directory) override;
-      virtual void erase_watch(const ::file::path & pathFolder) override;
-
-      /// Remove a directory watch. This is a map lookup O(logn).
-      //void remove_watch(id watchid) override;
-      virtual void erase_watch(watch_id watch_id) override;
-
-      string watch_path(id watchid);
-
-      //virtual void run() override;
-
-      /// Updates the watcher. Must be called often.
-      //bool step();
-
-      /// Handles the action
-      //void handle_action(action * paction) override;
-
-
+      bool file_watcher_step() override;
    };
 
-
-} // namespace file_watcher
-
-
-
+} // namespace apex_netbsd

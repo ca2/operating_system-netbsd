@@ -1,9 +1,3 @@
-//
-// Created by camilo on Dec/11/21 08:08 AM BRT <3ThomasBorregaardSørensen!!
-//
-
-
-
 /**
 	Copyright (c) 2009 James Wynn (james@jameswynn.com)
 
@@ -27,507 +21,289 @@
 
 	James Wynn james@jameswynn.com
 */
-
 #include "framework.h"
-
 #include "file_watcher.h"
+#include "acme/filesystem/watcher/action.h"
+#include "acme/parallelization/synchronous_lock.h"
 
-#include <sys/event.h>
-#include <sys/time.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <cerrno>
 #include <fcntl.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <dirent.h>
-#include <string.h>
+#include <sys/event.h>
+#include <unistd.h>
 
-
-namespace file_watcher
+namespace apex_netbsd
 {
 
-#define MAX_CHANGE_EVENT_SIZE 2000
+   namespace fs = std::filesystem;
 
-	typedef struct kevent KEvent;
-
-	struct EntryStruct
-	{
-		EntryStruct(const char* filename, time_t mtime = 0)
-		: m_strFileName(filename), mModifiedTime(mtime)
-		{
-		}
-		~EntryStruct()
-		{
-		}
-      ::file::path m_strFileName;
-		time_t mModifiedTime;
-	};
-
-	int comparator(const void* ke1, const void* ke2)
-	{
-		/*KEvent* kevent1 = (KEvent*) ke1;
-		KEvent* kevent2 = (KEvent*) ke2;
-
-		EntryStruct* event1 = (EntryStruct*)kevent1->udata;
-		EntryStruct* event2 = (EntryStruct*)kevent2->udata;
-		return strcmp(event1->m_strFileName, event2->m_strFileName);
-		*/
-		return strcmp(((EntryStruct*)(((KEvent*)(ke1))->udata))->m_strFileName, ((EntryStruct*)(((KEvent*)(ke2))->udata))->m_strFileName);
-	}
-
-   watch::watch()
+   namespace
    {
-      m_stream = NULL;
-      m_bRecursive = bRecursive;
-      m_iChangeCount = 0;
-      addAll();
-   }
-
-   watch::~watch()
-   {
-      removeAll();
-
-   }
-
-
-    bool watch::open(const ::file::path & pathFolder, bool bRecursive)
-   {
-
-      if(!::file::watch::open(pathFolder, bRecursive))
-         {
-
-         return false;
-
-         }
-
-      addAll();
-
-      return true;
-
-   }
-
-		void file_watch::_addFile(const char * name, bool imitEvents = true)
-		{
-			//fprintf(stderr, "ADDED: %s\n", name.c_str());
-
-			// create entry
-			struct stat attrib;
-			stat(name, &attrib);
-
-			int fd = open(name, O_RDONLY);
-
-			if(fd == -1)
-				_throw(file_not_found_exception(name));
-
-			++m_iChangeCount;
-
-			char* namecopy = new char[strlen(name) + 1];
-			strncpy(namecopy, name, strlen(name));
-			namecopy[strlen(name)] = 0;
-			EntryStruct* entry = new EntryStruct(namecopy, attrib.st_mtime);
-
-			// set the event data at the end of the list
-			EV_SET(&m_keventaChange[m_iChangeCount], fd, EVFILT_VNODE,
-				   EV_ADD | EV_ENABLE | EV_ONESHOT,
-				   NOTE_DELETE | NOTE_EXTEND | NOTE_WRITE | NOTE_ATTRIB,
-				   0, (void*)entry);
-
-			// qsort
-			qsort(m_keventaChange + 1, m_iChangeCount, sizeof(KEvent), comparator);
-
-			// handle action
-			if(imitEvents)
-				handle_action(name, action_add);
-		}
-
-		void file_watch::_removeFile(const char * name, bool imitEvents = true)
-		{
-			// bsearch
-			KEvent target;
-			EntryStruct tempEntry(name, 0);
-			target.udata = &tempEntry;
-			KEvent* ke = (KEvent*)bsearch(&target, &m_keventaChange, m_iChangeCount + 1, sizeof(KEvent), comparator);
-			if(!ke)
-				_throw(file_not_found_exception(name));
-
-			tempEntry.m_strFileName = "";
-
-			// delete
-			close((int)ke->ident);
-			delete((EntryStruct*)ke->udata);
-			memset(ke, 0, sizeof(KEvent));
-
-			// move end to current
-			memcpy(ke, &m_keventaChange[m_iChangeCount], sizeof(KEvent));
-			memset(&m_keventaChange[m_iChangeCount], 0, sizeof(KEvent));
-			--m_iChangeCount;
-
-			// qsort
-			qsort(m_keventaChange + 1, m_iChangeCount, sizeof(KEvent), comparator);
-
-			// handle action
-			if(imitEvents)
-				handle_action(name, action_delete);
-		}
-
-		// called when the directory is actually changed
-		// means a file has been added or removed
-		// rescans the watched directory adding/removing files and sending notices
-		void file_watch::_rescan()
-		{
-			// if new file, call addFile
-			// if missing file, call removeFile
-			// if timestamp modified, call handle_action(filename, ACTION_MODIFIED);
-			DIR* dir = opendir(m_strDirName);
-			if(!dir)
-				return;
-
-			struct dirent* dentry;
-			KEvent* ke = &m_keventaChange[1];
-			EntryStruct* entry = 0;
-			struct stat attrib;
-
-			while((dentry = readdir(dir)) != NULL)
-			{
-				string fname = m_strDirName + "/" + dentry->d_name;
-				stat(fname, &attrib);
-				if(!S_ISREG(attrib.st_mode))
-					continue;
-
-				if(ke <= &m_keventaChange[m_iChangeCount])
-				{
-					entry = (EntryStruct*)ke->udata;
-					int result = strcmp(entry->m_strFileName, fname);
-					//fprintf(stderr, "[%s cmp %s]\n", entry->m_strFileName, fname.c_str());
-					if(result == 0)
-					{
-						stat(entry->m_strFileName, &attrib);
-						time_t timestamp = attrib.st_mtime;
-
-						if(entry->mModifiedTime != timestamp)
-						{
-							entry->mModifiedTime = timestamp;
-							handle_action(entry->m_strFileName, action_modify);
-						}
-						ke++;
-					}
-					else if(result < 0)
-					{
-						// f1 was deleted
-						removeFile(entry->m_strFileName);
-						ke++;
-					}
-					else
-					{
-						// f2 was created
-						addFile(fname);
-						ke++;
-					}
-				}
-				else
-				{
-					// just add
-					addFile(fname);
-					ke++;
-				}
-			}//end while
-
-			closedir(dir);
-
-		}
-
-   void watch::handle_action(const char * filename, e_action action)
-   {
-      m_plistener->handle_file_action(m_id, ::file::path(filename).folder(), ::file::path(filename).name(), action);
-   }
-
-
-//   void watch::myCallbackFunction(
-//      ConstFSEventStreamRef streamRef,
-//      void *clientCallBackInfo,
-//      size_t numEvents,
-//      void *eventPaths,
-//      const FSEventStreamEventFlags eventFlags[],
-//      const FSEventStreamEventId eventIds[])
-//   {
-//
-//      int i;
-//
-//      char **paths = (char **) eventPaths;
-//
-//      watch * pstruct =(watch *)clientCallBackInfo;
-//
-//      // printf("Callback called\n");
-//
-//      ::file::path pathFolder1;
-//
-//      pathFolder1 = pstruct->m_strDirName;
-//
-//      for (i=0; i<numEvents; i++)
-//      {
-//
-//         ::file::path path =paths[i];
-//
-//         if(!pstruct->m_bRecursive)
-//         {
-//
-//            ::file::path pathFolder2;
-//
-//            pathFolder2 = path.folder();
-//
-//            if(pathFolder2.get_length() > pathFolder1.get_length())
-//            {
-//
-//               continue;
-//
-//            }
-//
-//         }
-//
-//         if(eventFlags[i] & kFSEventStreamEventFlagItemRenamed)
-//         {
-//
-//            pstruct->handle_action(path, action_modify);
-//
-//         }
-//         if(eventFlags[i] & kFSEventStreamEventFlagItemModified)
-//         {
-//            pstruct->handle_action(path, action_modify);
-//
-//         }
-//         if(eventFlags[i] & kFSEventStreamEventFlagItemCreated)
-//         {
-//            pstruct->handle_action(path, action_add);
-//
-//         }
-//         //int count;
-//         //eventIds[i], paths[i], eventFlags[i]);
-//      }
-//   }
-
-
-   void file_watch::_addAll()
-   {
-
-       //add aura dir
-			int fd = open(m_strDirName, O_RDONLY);
-			EV_SET(&m_keventaChange[0], fd, EVFILT_VNODE,
-				   EV_ADD | EV_ENABLE | EV_ONESHOT,
-				   NOTE_DELETE | NOTE_EXTEND | NOTE_WRITE | NOTE_ATTRIB,
-				   0, 0);
-
-      fprintf(stderr, "ADDED: %s\n", m_strDirName.c_str());
-
-       //scan directory and call addFile(name, false) on each file
-			DIR* dir = opendir(m_strDirName);
-			if(!dir)
-				_throw(file_not_found_exception(m_strDirName));
-
-			struct dirent* entry;
-			struct stat attrib;
-			while((entry = readdir(dir)) != NULL)
-			{
-				string fname = (m_strDirName + "/" + string(entry->d_name));
-				stat(fname, &attrib);
-				if(S_ISREG(attrib.st_mode))
-					_addFile(fname, false);
-				//else
-				//	fprintf(stderr, "NOT ADDED: %s (%d)\n", fname.c_str(), attrib.st_mode);
-
-			}//end while
-
-			closedir(dir);
-
-   }
-
-   void watch::removeAll()
-   {
-
-//      FSEventStreamStop(m_stream);
-//      ::multithreading::post_quit_and_wait(m_pthread, seconds (10));
-//      FSEventStreamInvalidate(m_stream);
-//      FSEventStreamRelease(m_stream);
-//
-//      m_stream = NULL;
-
-			KEvent* ke = NULL;
-
-			// go through list removing each file and sending an event
-			for(int i = 0; i < m_iChangeCount; ++i)
-			{
-				ke = &m_keventaChange[i];
-				//handle_action(name, Action::Delete);
-				EntryStruct* entry = (EntryStruct*)ke->udata;
-
-				handle_action(entry->m_strFileName, action_delete);
-
-				// delete
-				close((int)ke->ident);
-				delete((EntryStruct*)ke->udata);
-			}
-   }
-
-
-
-   bool os_file_watcher::step()
-   {
-      int nev = 0;
-      struct kevent event;
-
-      watch_map::pair * ppair = m_watchmap.PGetFirstAssoc();
-
-      for(; ppair != NULL; ppair = m_watchmap.PGetNextAssoc(ppair))
+      bool same_file(const struct stat & left, const struct stat & right)
       {
-         watch_struct* watch = ppair->m_element2;
-
-         if(watch == NULL)
-         {
-
-            continue;
-
-         }
-
-         while((nev = kevent(mDescriptor, (KEvent*)&(watch->m_keventaChange), (int) (watch->m_iChangeCount + 1), &event, 1, &mTimeOut)) != 0)
-         {
-            if(nev == -1)
-            {
-               perror("kevent");
-            }
-            else
-            {
-               EntryStruct* entry = 0;
-               if((entry = (EntryStruct*)event.udata) != 0)
-               {
-                  //fprintf(stderr, "File: %s -- ", (char*)entry->m_strFileName);
-
-                  if(event.fflags & NOTE_DELETE)
-                  {
-                     //fprintf(stderr, "File deleted\n");
-                     //watch->handle_action(entry->m_strFileName, Action::Delete);
-                     watch->removeFile(entry->m_strFileName);
-                  }
-                  if(event.fflags & NOTE_EXTEND ||
-                     event.fflags & NOTE_WRITE ||
-                     event.fflags & NOTE_ATTRIB)
-                  {
-                     //fprintf(stderr, "modified\n");
-                     //watch->rescan();
-                     struct stat attrib;
-                     stat(entry->m_strFileName, &attrib);
-                     entry->mModifiedTime = attrib.st_mtime;
-
-                     watch->handle_action(entry->m_strFileName.name(), action_modify);
-                  }
-               }
-               else
-               {
-                  //fprintf(stderr, "Dir: %s -- rescanning\n", watch->m_strDirName.c_str());
-                  watch->rescan();
-               }
-            }
-         }
-      }]]
-
-      // it is not needed, own OS monitors and dispatches events
-      return false;
-
-
-   }
-
-
-   //--------
-   file_watcher::file_watcher(::aura::application * papp) :
-      ::object(papp)
-   {
-      mDescriptor = kqueue();
-      mTimeOut.tv_sec = 0;
-      mTimeOut.tv_nsec = 0;
-   }
-
-   //--------
-   file_watcher::~file_watcher()
-   {
-//      watch_map::pair * ppair = m_watchmap.PGetFirstAssoc();
-//      for(; ppair != NULL; ppair = m_watchmap.PGetNextAssoc(ppair))
-//      {
-//         delete ppair->m_element2;
-//      }
-      m_watchmap.remove_all();
-
-      close(mDescriptor);
-   }
-
-
-   //--------
-   id file_watcher::add_watch(const string & directory, listener * watcher, bool bRecursive, bool bOwn)
-   {
-
-      synch_lock sl(m_pmutex);
-
-/*		int fd = open(directory.c_str(), O_RDONLY);
-		if(fd == -1)
-			perror("open");
-
-		EV_SET(&change, fd, EVFILT_VNODE,
-			   EV_ADD | EV_ENABLE | EV_ONESHOT,
-			   NOTE_DELETE | NOTE_EXTEND | NOTE_WRITE | NOTE_ATTRIB,
-			   0, (void*)"testing");
-*/
-
-      watch * pwatch = canew(watch(get_app(), ++mLastWatchID, directory, watcher, bRecursive));
-      m_watchmap.set_at(mLastWatchID, pwatch);
-      return mLastWatchID;
-   }
-
-   //--------
-   void os_file_watcher::remove_watch(const string & directory)
-   {
-      watch_map::pair * ppair = m_watchmap.PGetFirstAssoc();
-      for(; ppair != NULL; ppair = m_watchmap.PGetNextAssoc(ppair))
-      {
-         if(directory == ppair->m_element2->m_strDirName)
-         {
-            remove_watch(ppair->m_element1);
-            return;
-         }
+         return left.st_dev == right.st_dev && left.st_ino == right.st_ino
+            && (left.st_mode & S_IFMT) == (right.st_mode & S_IFMT);
       }
    }
 
-   //--------
-   void file_watcher::remove_watch(id watchid)
+   kqueue_watch::entry::~entry()
    {
-      watch_map::pair * ppair = m_watchmap.PLookup((id &)watchid);
-
-      if(ppair == NULL)
-         return;
-
-      watch* watch = ppair->m_element2;
-      m_watchmap.remove_key(ppair->m_element1);
-
-      //inotify_rm_watch(mFD, watchid);
-
-      //delete watch;
-      watch = 0;
+      if (descriptor != -1)
+      {
+         ::close(descriptor);
+      }
    }
 
-
-   string file_watcher::watch_path(id watchid)
+   kqueue_watch::~kqueue_watch()
    {
-
-      return m_watchmap.PLookup(watchid)->m_element2->m_strDirName;
-
+      if (m_queue != -1)
+      {
+         ::close(m_queue);
+      }
    }
 
-
-   //--------
-   void file_watcher::handle_action(action *)
+   bool kqueue_watch::open(const ::file::path & pathFolder, bool bRecursive)
    {
+      ::file::watch::open(pathFolder, bRecursive);
 
-//      watch_struct * watch, const char * filename, uint32_t action
+      std::error_code error;
+      m_root = fs::absolute(fs::path(pathFolder.c_str()), error);
+      if (error)
+      {
+         return false;
+      }
+
+      m_queue = ::kqueue1(O_CLOEXEC);
+      if (m_queue == -1 || !refresh(nullptr))
+      {
+         return false;
+      }
+
+      auto root = m_entries.find(m_root);
+      return root != m_entries.end() && root->second.descriptor != -1;
    }
 
+   bool kqueue_watch::register_entry(entry_map::value_type & item)
+   {
+      auto & [path, watched] = item;
+      const bool directory = S_ISDIR(watched.status.st_mode);
+      const int flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK
+         | (directory ? O_DIRECTORY : 0) | (path == m_root ? 0 : O_NOFOLLOW);
 
-} // namespace file_watcher
+      int descriptor = ::open(path.c_str(), flags);
+      if (descriptor == -1)
+      {
+         return false;
+      }
 
+      struct stat actual{};
+      if (::fstat(descriptor, &actual) == 0 && same_file(watched.status, actual))
+      {
+         struct kevent event;
+         EV_SET(&event, descriptor, EVFILT_VNODE, EV_ADD | EV_CLEAR,
+            NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB,
+            0, reinterpret_cast<decltype(event.udata)>(&item));
+         if (::kevent(m_queue, &event, 1, nullptr, 0, nullptr) == 0)
+         {
+            watched.descriptor = descriptor;
+            return true;
+         }
+      }
 
+      ::close(descriptor);
+      return false;
+   }
 
+   bool kqueue_watch::refresh(changes * notifications)
+   {
+      std::map<fs::path, struct stat> snapshot;
+      struct stat rootStatus{};
+      if (::stat(m_root.c_str(), &rootStatus) == 0)
+      {
+         if (S_ISDIR(rootStatus.st_mode))
+         {
+            snapshot.emplace(m_root, rootStatus);
+         }
+      }
+      else if (errno != ENOENT && errno != ENOTDIR)
+      {
+         return false;
+      }
+
+      if (!snapshot.empty())
+      {
+         std::error_code error;
+         auto scan = [&](auto iterator)
+         {
+            for (; !error && iterator != decltype(iterator)(); iterator.increment(error))
+            {
+               const auto & path = iterator->path();
+               struct stat status{};
+               if (::lstat(path.c_str(), &status) == 0)
+               {
+                  snapshot.emplace(path, status);
+               }
+               else if (errno != ENOENT && errno != ENOTDIR)
+               {
+                  return false;
+               }
+            }
+            return !error;
+         };
+
+         // Keep the previous listing if enumeration fails partway through.
+         constexpr auto options = fs::directory_options::skip_permission_denied;
+         if (!(m_bRecursive
+            ? scan(fs::recursive_directory_iterator(m_root, options, error))
+            : scan(fs::directory_iterator(m_root, error))))
+         {
+            return false;
+         }
+      }
+
+      for (auto iterator = m_entries.begin(); iterator != m_entries.end();)
+      {
+         const auto & [path, watched] = *iterator;
+         auto current = snapshot.find(path);
+         if (current != snapshot.end() && same_file(watched.status, current->second))
+         {
+            ++iterator;
+            continue;
+         }
+
+         if (notifications && path != m_root)
+         {
+            notifications->emplace_back(path, ::file::e_action_delete);
+         }
+         // Closing the descriptor also removes its knote from the queue.
+         iterator = m_entries.erase(iterator);
+      }
+
+      // Retry while the watched root is missing. Rescan once after adding a
+      // directory descriptor to cover changes between enumeration and EV_ADD.
+      m_rescan = false;
+      bool retry = snapshot.empty();
+      for (const auto & [path, status] : snapshot)
+      {
+         auto [iterator, inserted] = m_entries.try_emplace(path);
+         auto & watched = iterator->second;
+         // Unreadable regular files can still be compared by metadata.
+         if (!inserted && watched.descriptor == -1 && S_ISREG(status.st_mode))
+         {
+            const auto & previous = watched.status;
+            watched.modified = previous.st_size != status.st_size
+               || previous.st_mtim.tv_sec != status.st_mtim.tv_sec
+               || previous.st_mtim.tv_nsec != status.st_mtim.tv_nsec
+               || previous.st_ctim.tv_sec != status.st_ctim.tv_sec
+               || previous.st_ctim.tv_nsec != status.st_ctim.tv_nsec;
+         }
+         watched.status = status;
+         if (inserted && notifications && path != m_root)
+         {
+            notifications->emplace_back(path, ::file::e_action_add);
+         }
+
+         const bool directory = S_ISDIR(status.st_mode);
+         if (watched.descriptor == -1
+            && (S_ISREG(status.st_mode) || (directory && (m_bRecursive || path == m_root))))
+         {
+            const bool registered = register_entry(*iterator);
+            m_rescan |= directory && registered;
+            retry |= !registered;
+         }
+      }
+
+      using clock = std::chrono::steady_clock;
+      m_retry = retry ? clock::now() + std::chrono::seconds(1) : clock::time_point::max();
+      return true;
+   }
+
+   bool kqueue_watch::file_watch_step()
+   {
+      struct kevent events[64];
+      const struct timespec timeout{};
+      const int count = ::kevent(m_queue, nullptr, 0, events, 64, &timeout);
+      if (count < 0)
+      {
+         return errno == EINTR;
+      }
+
+      for (int index = 0; index < count; ++index)
+      {
+         const auto & event = events[index];
+         auto & [path, watched] = *reinterpret_cast<entry_map::value_type *>(event.udata);
+
+         if (event.fflags & (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE))
+         {
+            m_rescan = true;
+         }
+         if (event.fflags & NOTE_REVOKE)
+         {
+            ::close(watched.descriptor);
+            watched.descriptor = -1;
+         }
+
+         if (S_ISDIR(watched.status.st_mode))
+         {
+            m_rescan |= (event.fflags & NOTE_WRITE) != 0;
+            watched.modified |= (event.fflags & NOTE_ATTRIB) != 0;
+         }
+         else
+         {
+            watched.modified |= (event.fflags & (NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB)) != 0;
+         }
+      }
+
+      changes notifications;
+      using clock = std::chrono::steady_clock;
+      const bool rescan = m_rescan || clock::now() >= m_retry;
+      if (rescan && !refresh(&notifications))
+      {
+         m_rescan = false;
+         m_retry = clock::now() + std::chrono::seconds(1);
+      }
+      if (count > 0 || rescan)
+      {
+         for (auto & [path, watched] : m_entries)
+         {
+            if (watched.modified && path != m_root)
+            {
+               notifications.emplace_back(path, ::file::e_action_modify);
+            }
+            watched.modified = false;
+         }
+      }
+
+      for (const auto & [path, action] : notifications)
+      {
+         ::file::action notification;
+         notification.m_pfilewatch = this;
+         notification.m_pathFolder = m_pathFolder;
+         notification.m_pathFile = path.lexically_relative(m_root).c_str();
+         notification.m_eaction = action;
+         handle_action(&notification);
+      }
+
+      return true;
+   }
+
+   bool kqueue_watcher::file_watcher_step()
+   {
+      ::file::file_watch_array watches;
+      {
+         synchronous_lock lock(synchronization(), DEFAULT_SYNCHRONOUS_LOCK_SUFFIX);
+         for (auto & item : m_watchset)
+         {
+            watches.add(item.item());
+         }
+      }
+
+      // Poll without holding the registry lock across listener callbacks.
+      for (auto & watch : watches)
+      {
+         watch->file_watch_step();
+      }
+      task_sleep(100_ms);
+      return true;
+   }
+
+} // namespace apex_netbsd

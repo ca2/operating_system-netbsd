@@ -274,7 +274,7 @@ message(STATUS "DISTRO_RELEASE is ${DISTRO_RELEASE}")
 
 include("operating_system/operating_system-posix/_desktop_ambient_1.cmake")
 
-set(MIDI FALSE)
+set(MIDI TRUE)
 set(ALSA_MIDI FALSE)
 set(INTERPROCESS_COMMUNICATION_SYSTEM_5 TRUE)
 
